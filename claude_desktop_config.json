@@ -5,7 +5,7 @@
       "args": [
         "run", 
         "--project", 
-        "B:\\LMStudio\\MCP\\RoslynMCP-main\\RoslynMCP-main\\RoslynMcpServer"
+        "/path/to/RoslynMCP/RoslynMcpServer"
       ],
       "env": {
         "DOTNET_ENVIRONMENT": "Production",
