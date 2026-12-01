@@ -5,7 +5,10 @@ using Microsoft.CodeAnalysis.MSBuild;
 using Microsoft.Extensions.Logging;
 using RoslynMcpServer.Models;
 using System.Collections.Concurrent;
+using System.Text.RegularExpressions;
 using System.Xml.Linq;
+// Disambiguate from Microsoft.CodeAnalysis.ProjectInfo (Workspaces package).
+using ProjectInfo = RoslynMcpServer.Models.ProjectInfo;
 
 namespace RoslynMcpServer.Services
 {
@@ -137,6 +140,199 @@ namespace RoslynMcpServer.Services
                 project.Name, analysis.TotalSymbols, analysis.Dependencies.Count);
 
             return analysis;
+        }
+
+        /// <summary>
+        /// Lists all projects in the solution with target frameworks and source files.
+        /// </summary>
+        public async Task<List<ProjectInfo>> ListProjectsAsync(string solutionPath)
+        {
+            var solution = await GetSolutionAsync(solutionPath);
+
+            return solution.Projects.Select(project => new ProjectInfo
+            {
+                Name = project.Name,
+                Path = project.FilePath ?? "",
+                TargetFrameworks = GetTargetFrameworks(project),
+                FileCount = project.Documents.Count(d => d.FilePath != null),
+                Files = project.Documents
+                    .Where(d => d.FilePath != null)
+                    .Select(d => MakeRelative(project, d))
+                    .OrderBy(f => f, StringComparer.OrdinalIgnoreCase)
+                    .ToList(),
+                ProjectReferences = project.ProjectReferences
+                    .Select(r => solution.GetProject(r.ProjectId)?.Name ?? "")
+                    .Where(n => !string.IsNullOrEmpty(n))
+                    .Distinct()
+                    .OrderBy(n => n, StringComparer.OrdinalIgnoreCase)
+                    .ToList()
+            })
+            .OrderBy(p => p.Name, StringComparer.OrdinalIgnoreCase)
+            .ToList();
+        }
+
+        /// <summary>
+        /// Reads the target framework(s) from the .csproj file. Roslyn's Project API does not
+        /// expose a TargetFramework property, so we parse the MSBuild XML directly (matching by
+        /// local element name to stay independent of any MSBuild namespace prefix).
+        /// </summary>
+        private List<string> GetTargetFrameworks(Project project)
+        {
+            var result = new List<string>();
+            try
+            {
+                if (!string.IsNullOrEmpty(project.FilePath) && File.Exists(project.FilePath))
+                {
+                    var doc = XDocument.Load(project.FilePath);
+                    foreach (var element in doc.Descendants()
+                                 .Where(e => e.Name.LocalName == "TargetFramework" || e.Name.LocalName == "TargetFrameworks"))
+                    {
+                        var value = (element.Value ?? "").Trim();
+                        if (!string.IsNullOrEmpty(value))
+                            result.AddRange(value.Split(';', StringSplitOptions.RemoveEmptyEntries));
+                    }
+                }
+            }
+            catch (Exception ex)
+            {
+                _logger.LogDebug(ex, "Could not read target frameworks from '{ProjectPath}'", project.FilePath);
+            }
+
+            return result.Distinct().ToList();
+        }
+
+        private static string MakeRelative(Project project, Document document)
+        {
+            var projDir = Path.GetDirectoryName(project.FilePath);
+            if (string.IsNullOrEmpty(projDir)) return Path.GetFileName(document.FilePath ?? "");
+            try
+            {
+                return System.IO.Path.GetRelativePath(projDir, document.FilePath!).Replace('\\', '/');
+            }
+            catch
+            {
+                return document.Name;
+            }
+        }
+
+        /// <summary>
+        /// Runs a Roslyn compilation over the solution (or one project) and returns
+        /// all compiler errors and warnings. No external build is required.
+        /// </summary>
+        public async Task<List<CompileDiagnostic>> CompileCheckAsync(
+            string solutionPath, string? projectName = null)
+        {
+            var solution = await GetSolutionAsync(solutionPath);
+
+            var projects = solution.Projects.Where(p => p.SupportsCompilation).ToList();
+            if (!string.IsNullOrWhiteSpace(projectName))
+                projects = projects.Where(p => p.Name.Equals(projectName, StringComparison.OrdinalIgnoreCase)).ToList();
+
+            if (projects.Count == 0)
+                throw new InvalidOperationException(
+                    string.IsNullOrEmpty(projectName)
+                        ? "The solution does not contain any compilable projects."
+                        : $"Project '{projectName}' was not found in the solution.");
+
+            _logger.LogInformation("Running compile check on {Count} project(s)", projects.Count);
+
+            var diagnostics = new List<CompileDiagnostic>();
+            foreach (var project in projects)
+            {
+                try
+                {
+                    var compilation = await project.GetCompilationAsync();
+                    if (compilation == null) continue;
+
+                    foreach (var diagnostic in compilation.GetDiagnostics()
+                                 .Where(d => d.Severity is DiagnosticSeverity.Warning or DiagnosticSeverity.Error))
+                    {
+                        diagnostics.Add(new CompileDiagnostic
+                        {
+                            Severity = diagnostic.Severity.ToString(),
+                            Id = diagnostic.Id,
+                            Message = diagnostic.GetMessage(),
+                            ProjectName = project.Name,
+                            FilePath = diagnostic.Location.SourceTree?.FilePath ?? "",
+                            LineNumber = diagnostic.Location.IsInSource
+                                ? diagnostic.Location.GetLineSpan().StartLinePosition.Line + 1
+                                : 0
+                        });
+                    }
+                }
+                catch (Exception ex)
+                {
+                    _logger.LogError(ex, "Compile check failed for project '{ProjectName}'", project.Name);
+                }
+            }
+
+            diagnostics = diagnostics
+                .OrderBy(d => d.Severity == "Error" ? 0 : 1)
+                .ThenBy(d => d.FilePath)
+                .ThenBy(d => d.LineNumber)
+                .ToList();
+
+            _logger.LogInformation(
+                "Compile check complete: {Errors} error(s), {Warnings} warning(s)",
+                diagnostics.Count(d => d.Severity == "Error"),
+                diagnostics.Count(d => d.Severity == "Warning"));
+
+            return diagnostics;
+        }
+
+        /// <summary>
+        /// Searches the text of all C# source files with a regular expression
+        /// (line-based, ripgrep-style). Finds string literals, config keys and
+        /// anything else symbol search cannot see.
+        /// </summary>
+        public async Task<List<CodeMatchResult>> SearchCodeAsync(
+            string pattern, string solutionPath, bool ignoreCase = true, int maxResults = 100)
+        {
+            Regex regex;
+            try
+            {
+                var options = RegexOptions.Compiled | (ignoreCase ? RegexOptions.IgnoreCase : 0);
+                regex = new Regex(pattern, options);
+            }
+            catch (ArgumentException ex)
+            {
+                throw new ArgumentException($"Invalid regular expression: {ex.Message}", nameof(pattern), ex);
+            }
+
+            var solution = await GetSolutionAsync(solutionPath);
+            maxResults = Math.Max(1, maxResults);
+
+            var results = new List<CodeMatchResult>();
+            foreach (var project in solution.Projects.Where(p => p.SupportsCompilation))
+            {
+                foreach (var document in project.Documents.Where(d => d.Name.EndsWith(".cs", StringComparison.OrdinalIgnoreCase)))
+                {
+                    if (results.Count >= maxResults) break;
+
+                    try
+                    {
+                        var text = await document.GetTextAsync();
+                        for (var i = 0; i < text.Lines.Count && results.Count < maxResults; i++)
+                        {
+                            if (!regex.IsMatch(text.Lines[i].ToString())) continue;
+
+                            results.Add(new CodeMatchResult
+                            {
+                                FilePath = document.FilePath ?? "",
+                                ProjectName = project.Name,
+                                LineNumber = i + 1,
+                                LineText = text.Lines[i].ToString().Trim()
+                            });
+                        }
+                    }
+                    catch (Exception ex)
+                    {
+                        _logger.LogDebug(ex, "Could not search document '{Document}'", document.Name);
+                    }
+                }
+            }
+
+            return results;
         }
 
         /// <summary>

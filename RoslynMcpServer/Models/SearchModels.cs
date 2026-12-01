@@ -90,4 +90,68 @@ namespace RoslynMcpServer.Models
         public DateTime AnalysisEndTime { get; set; }
         public TimeSpan Duration => AnalysisEndTime - AnalysisStartTime;
     }
+
+    /// <summary>The source code of a symbol, with line numbers.</summary>
+    public class SymbolSourceResult
+    {
+        public string Name { get; set; } = string.Empty;
+        public string FullName { get; set; } = string.Empty;
+        public string Kind { get; set; } = string.Empty;
+        public string Accessibility { get; set; } = string.Empty;
+        public string FilePath { get; set; } = string.Empty;
+        public int StartLine { get; set; }
+        public int EndLine { get; set; }
+        /// <summary>Source text with line numbers, e.g. "  12: public void Foo()".</summary>
+        public string Source { get; set; } = string.Empty;
+        public bool Truncated { get; set; }
+    }
+
+    /// <summary>A type or member that implements an interface / abstract member.</summary>
+    public class ImplementationInfo
+    {
+        public string SymbolName { get; set; } = string.Empty;
+        public string ImplementingType { get; set; } = string.Empty;
+        public string MemberName { get; set; } = string.Empty;
+        public string Location { get; set; } = string.Empty;
+        public string ProjectName { get; set; } = string.Empty;
+    }
+
+    /// <summary>Base types and derived types for a class/struct/interface.</summary>
+    public class TypeHierarchy
+    {
+        public string TypeName { get; set; } = string.Empty;
+        public List<string> BaseTypes { get; set; } = new();
+        public List<ImplementationInfo> DerivedTypes { get; set; } = new();
+    }
+
+    /// <summary>A project in a solution, with its target frameworks and files.</summary>
+    public class ProjectInfo
+    {
+        public string Name { get; set; } = string.Empty;
+        public string Path { get; set; } = string.Empty;
+        public List<string> TargetFrameworks { get; set; } = new();
+        public int FileCount { get; set; }
+        public List<string> Files { get; set; } = new();
+        public List<string> ProjectReferences { get; set; } = new();
+    }
+
+    /// <summary>A compiler diagnostic (error or warning) from a Roslyn compilation.</summary>
+    public class CompileDiagnostic
+    {
+        public string Severity { get; set; } = string.Empty;
+        public string Id { get; set; } = string.Empty;
+        public string Message { get; set; } = string.Empty;
+        public string ProjectName { get; set; } = string.Empty;
+        public string FilePath { get; set; } = string.Empty;
+        public int LineNumber { get; set; }
+    }
+
+    /// <summary>A regex match inside a source file.</summary>
+    public class CodeMatchResult
+    {
+        public string FilePath { get; set; } = string.Empty;
+        public string ProjectName { get; set; } = string.Empty;
+        public int LineNumber { get; set; }
+        public string LineText { get; set; } = string.Empty;
+    }
 }

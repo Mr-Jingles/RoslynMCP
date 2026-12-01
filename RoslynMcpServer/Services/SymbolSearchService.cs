@@ -1,5 +1,7 @@
 using Microsoft.CodeAnalysis;
+using Microsoft.CodeAnalysis.CSharp.Syntax;
 using Microsoft.CodeAnalysis.FindSymbols;
+using Microsoft.CodeAnalysis.Text;
 using Microsoft.Extensions.Caching.Memory;
 using Microsoft.Extensions.Logging;
 using RoslynMcpServer.Models;
@@ -76,16 +78,20 @@ namespace RoslynMcpServer.Services
             return results;
         }
 
-        private Regex CreateWildcardRegex(string pattern, bool ignoreCase)
+        private static Regex CreateWildcardRegex(string pattern, bool ignoreCase)
         {
-            // Convert wildcard pattern to regex
+            // Convert wildcard pattern to regex.
+            // Regex.Escape turns '*' into '\*' (a single backslash), so we must
+            // replace the two-character sequence "\*" — not "\\*". Replacing the
+            // wrong sequence left literal asterisks in the regex, which is why
+            // patterns like "Form*" or "*" matched nothing.
             var regexPattern = Regex.Escape(pattern)
-                .Replace("\\\\*", ".*")
-                .Replace("\\\\?", ".");
-            
+                .Replace("\\*", ".*")
+                .Replace("\\?", ".");
+
             var options = RegexOptions.Compiled;
             if (ignoreCase) options |= RegexOptions.IgnoreCase;
-            
+
             return new Regex($"^{regexPattern}$", options);
         }
 
@@ -250,10 +256,10 @@ namespace RoslynMcpServer.Services
                 .ThenBy(r => r.LineNumber);
         }
 
-        private async Task<IEnumerable<ISymbol>> FindSymbolsByNameAsync(Solution solution, string symbolName)
+        public async Task<IEnumerable<ISymbol>> FindSymbolsByNameAsync(Solution solution, string symbolName)
         {
             var symbols = new List<ISymbol>();
-            
+
             foreach (var project in solution.Projects.Where(p => p.SupportsCompilation))
             {
                 var compilation = await project.GetCompilationAsync();
@@ -264,7 +270,7 @@ namespace RoslynMcpServer.Services
                     symbols.AddRange(projectSymbols);
                 }
             }
-            
+
             return symbols;
         }
 
@@ -363,8 +369,229 @@ namespace RoslynMcpServer.Services
                 var lineSpan = location.GetLineSpan();
                 info.SourceLocation = $"{Path.GetFileName(location.SourceTree.FilePath)}:{lineSpan.StartLinePosition.Line + 1}";
             }
-            
+
             return info;
+        }
+
+        /// <summary>
+        /// Returns the actual source code of a symbol (method body, class declaration, ...)
+        /// with line numbers.
+        /// </summary>
+        public async Task<SymbolSourceResult?> GetSymbolSourceAsync(
+            string symbolName, string solutionPath, int maxLines = 300)
+        {
+            var solution = await _codeAnalysis.GetSolutionAsync(solutionPath);
+            var symbols = (await FindSymbolsByNameAsync(solution, symbolName)).ToList();
+
+            // Prefer a symbol that has real source over metadata-only ones.
+            var symbol = symbols.FirstOrDefault(s => s.Locations.Any(l => l.SourceTree != null))
+                         ?? symbols.FirstOrDefault();
+            if (symbol == null) return null;
+
+            var location = symbol.Locations.FirstOrDefault(l => l.SourceTree != null);
+            if (location?.SourceTree == null) return null; // metadata-only symbol (e.g. from a NuGet package)
+
+            var sourceText = location.SourceTree.GetText();
+            SyntaxNode? node = null;
+            try
+            {
+                var root = location.SourceTree.GetRoot();
+                if (root != null)
+                    node = FindDeclarationNode(root.FindNode(location.SourceSpan), symbol.Kind);
+            }
+            catch (Exception ex)
+            {
+                _logger.LogDebug(ex, "Could not map symbol '{SymbolName}' to a syntax node", symbol.Name);
+            }
+
+            var span = node?.FullSpan ?? location.SourceSpan;
+
+            var startLineNum = sourceText.Lines.GetLineFromPosition(span.Start).LineNumber;
+            var endLineNum = sourceText.Lines.IndexOf(Math.Min(span.End, sourceText.Length - 1));
+
+            var lines = new List<string>();
+            for (var i = startLineNum; i <= endLineNum && lines.Count < maxLines; i++)
+                lines.Add($"{i + 1,5}: {sourceText.Lines[i].ToString().TrimEnd()}");
+
+            return new SymbolSourceResult
+            {
+                Name = symbol.Name,
+                FullName = symbol.ToDisplayString(),
+                Kind = GetSymbolCategory(symbol),
+                Accessibility = symbol.DeclaredAccessibility.ToString(),
+                FilePath = location.SourceTree.FilePath ?? "",
+                StartLine = startLineNum + 1,
+                EndLine = endLineNum + 1,
+                Source = string.Join(Environment.NewLine, lines),
+                Truncated = endLineNum - startLineNum + 1 > maxLines
+            };
+        }
+
+        /// <summary>
+        /// Finds all implementations of an interface (or abstract/virtual member) in the solution.
+        /// </summary>
+        public async Task<List<ImplementationInfo>> FindImplementationsAsync(
+            string symbolName, string solutionPath)
+        {
+            var solution = await _codeAnalysis.GetSolutionAsync(solutionPath);
+            var symbols = (await FindSymbolsByNameAsync(solution, symbolName)).ToList();
+
+            // Prefer interfaces and methods/properties when the name is ambiguous.
+            var target = symbols.FirstOrDefault(s => s is INamedTypeSymbol t && IsInterface(t))
+                         ?? symbols.FirstOrDefault(s => s is IMethodSymbol or IPropertySymbol)
+                         ?? symbols.FirstOrDefault();
+            if (target == null) return new List<ImplementationInfo>();
+
+            var results = new List<ImplementationInfo>();
+
+            try
+            {
+                if (target is INamedTypeSymbol interfaceType && IsInterface(interfaceType))
+                {
+                    foreach (var impl in await SymbolFinder.FindImplementationsAsync(interfaceType, solution))
+                        AddImplementation(results, impl, solution);
+                }
+                else if (target is IMethodSymbol or IPropertySymbol)
+                {
+                    foreach (var impl in await SymbolFinder.FindImplementationsAsync(target, solution))
+                        AddImplementation(results, impl, solution);
+                }
+            }
+            catch (Exception ex)
+            {
+                _logger.LogError(ex, "Error finding implementations of '{SymbolName}'", symbolName);
+            }
+
+            return results
+                .OrderBy(r => r.ImplementingType)
+                .ThenBy(r => r.MemberName)
+                .ToList();
+        }
+
+        /// <summary>
+        /// Returns base types and derived types for a class, struct or interface.
+        /// </summary>
+        public async Task<TypeHierarchy?> GetHierarchyAsync(string symbolName, string solutionPath)
+        {
+            var solution = await _codeAnalysis.GetSolutionAsync(solutionPath);
+            var symbols = (await FindSymbolsByNameAsync(solution, symbolName)).ToList();
+
+            var type = symbols.OfType<INamedTypeSymbol>().FirstOrDefault(t => t.IsDefinition)
+                       ?? symbols.OfType<INamedTypeSymbol>().FirstOrDefault();
+            if (type == null) return null;
+
+            var hierarchy = new TypeHierarchy { TypeName = type.ToDisplayString() };
+
+            // Base types: walk the full inheritance chain, not just direct bases.
+            for (var baseType = type.BaseType; baseType != null && baseType.SpecialType != SpecialType.System_Object;
+                 baseType = baseType.BaseType)
+            {
+                hierarchy.BaseTypes.Add(baseType.ToDisplayString());
+            }
+
+            // Interfaces implemented directly by this type.
+            foreach (var iface in type.AllInterfaces.Distinct(SymbolEqualityComparer.Default).Where(i => i != null))
+                hierarchy.BaseTypes.Add($"{iface!.ToDisplayString()} (interface)");
+
+            // Derived types anywhere in the solution.
+            try
+            {
+                foreach (var d in await SymbolFinder.FindDerivedClassesAsync(type, solution))
+                    AddImplementation(hierarchy.DerivedTypes, d, solution);
+
+                foreach (var i in await SymbolFinder.FindDerivedInterfacesAsync(type, solution))
+                    AddImplementation(hierarchy.DerivedTypes, i, solution);
+
+                // For interfaces, "derived" should also include implementing classes.
+                if (IsInterface(type))
+                {
+                    var implementations = await SymbolFinder.FindImplementationsAsync(type, solution);
+                    foreach (var impl in implementations)
+                        AddImplementation(hierarchy.DerivedTypes, impl, solution);
+                }
+            }
+            catch (Exception ex)
+            {
+                _logger.LogError(ex, "Error finding derived types of '{SymbolName}'", symbolName);
+            }
+
+            hierarchy.DerivedTypes = hierarchy.DerivedTypes
+                .DistinctBy(r => $"{r.ImplementingType}|{r.MemberName}")
+                .OrderBy(r => r.ImplementingType)
+                .ToList();
+            return hierarchy;
+        }
+
+        private static void AddImplementation(List<ImplementationInfo> results, ISymbol symbol, Solution solution)
+        {
+            var location = symbol.Locations.FirstOrDefault(l => l.SourceTree != null);
+            if (location?.SourceTree == null) return; // skip metadata-only implementations
+
+            results.Add(new ImplementationInfo
+            {
+                SymbolName = symbol.Name,
+                ImplementingType = symbol.ContainingType?.ToDisplayString() ?? symbol.ToDisplayString(),
+                MemberName = symbol is IMethodSymbol or IPropertySymbol ? symbol.Name : "",
+                Location = $"{Path.GetFileName(location.SourceTree.FilePath)}:{location.GetLineSpan().StartLinePosition.Line + 1}",
+                ProjectName = GetProjectName(solution, location.SourceTree)
+            });
+        }
+
+        /// <summary>
+        /// Determines whether a named type is an interface. This Roslyn build has no
+        /// INamedTypeSymbol.IsInterface or TypeKind, so we rely on the standard Roslyn
+        /// invariant that AllInterfaces includes the interface itself.
+        /// </summary>
+        private static bool IsInterface(INamedTypeSymbol type) => type.AllInterfaces.Contains(type, SymbolEqualityComparer.Default);
+
+        /// <summary>
+        /// Finds the project containing a syntax tree by matching document file paths,
+        /// since this Roslyn build's SyntaxTree exposes no ProjectId.
+        /// </summary>
+        private static string GetProjectName(Solution solution, SyntaxTree tree)
+        {
+            if (string.IsNullOrEmpty(tree.FilePath)) return "";
+            foreach (var proj in solution.Projects)
+            {
+                if (proj.Documents.Any(d => d.FilePath == tree.FilePath))
+                    return proj.Name;
+            }
+            return "";
+        }
+
+        /// <summary>
+        /// Walks up from a node found at the symbol's identifier to the declaration
+        /// that matches the symbol kind (method, property, field, type...).
+        /// </summary>
+        private static SyntaxNode? FindDeclarationNode(SyntaxNode? start, SymbolKind kind)
+        {
+            if (start == null) return null;
+
+            for (var node = start; node != null; node = node.Parent)
+            {
+                // Note: constructors report Kind == Method in Roslyn (IMethodSymbol.IsConstructor).
+                switch (kind)
+                {
+                    case SymbolKind.Method:
+                        if (node is MethodDeclarationSyntax) return node;
+                        break;
+                    case SymbolKind.Property:
+                        if (node is PropertyDeclarationSyntax) return node;
+                        break;
+                    case SymbolKind.Field:
+                        if (node is FieldDeclarationSyntax) return node;
+                        break;
+                    case SymbolKind.Event:
+                        if (node is EventDeclarationSyntax) return node;
+                        break;
+                    case SymbolKind.NamedType:
+                        if (node is ClassDeclarationSyntax or StructDeclarationSyntax or InterfaceDeclarationSyntax or RecordDeclarationSyntax)
+                            return node;
+                        break;
+                }
+            }
+
+            return start; // fall back to whatever FindNode gave us
         }
     }
 }
