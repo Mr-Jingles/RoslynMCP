@@ -542,7 +542,8 @@ namespace RoslynMcpServer.Services
         /// INamedTypeSymbol.IsInterface or TypeKind, so we rely on the standard Roslyn
         /// invariant that AllInterfaces includes the interface itself.
         /// </summary>
-        private static bool IsInterface(INamedTypeSymbol type) => type.AllInterfaces.Contains(type, SymbolEqualityComparer.Default);
+        private static bool IsInterface(ISymbol? symbol) =>
+        symbol is ITypeSymbol { TypeKind: TypeKind.Interface };
 
         /// <summary>
         /// Finds the project containing a syntax tree by matching document file paths,
