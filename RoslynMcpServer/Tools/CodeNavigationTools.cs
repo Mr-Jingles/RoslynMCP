@@ -14,6 +14,47 @@ namespace RoslynMcpServer.Tools
     [McpServerToolType]
     public class CodeNavigationTools
     {
+        [McpServerTool, Description("Reload .sln file (this MCP uses caching if the solution has changed use this to break the cache.")]
+        public static async Task<string> BreakCache(
+            [Description("Absolute path to solution file (.sln)")] string solutionPath,
+            IServiceProvider? serviceProvider = null)
+        {
+            try
+            {
+                var validator = serviceProvider?.GetService<SecurityValidator>();
+                var logger = serviceProvider?.GetService<ILogger<CodeNavigationTools>>();
+
+                // Validate inputs
+                if (!validator?.ValidateSolutionPath(solutionPath) ?? false)
+                {
+                    return "Error: Invalid solution path provided.";
+                }
+
+                var analysisService = serviceProvider?.GetService<CodeAnalysisService>();
+
+                if (analysisService != null)
+                {
+                    var result = await analysisService.GetSolutionAsync(solutionPath, true);
+
+                    if (result == null)
+                    {
+                        return "Solution failed to reload.";
+                    }
+                }
+
+                return "Cache cleared.";
+            }
+            catch (Exception ex)
+            {
+                // Log full error details but return safe message
+                var logger = serviceProvider?.GetService<ILogger<CodeNavigationTools>>();
+                logger?.LogError(ex, "Unexpected error during symbol search");
+
+                return "Error: An unexpected error occurred during cache break operation.";
+            }
+        }
+
+
         [McpServerTool, Description("Search for symbols in C# code using wildcard patterns (* and ?)")]
         public static async Task<string> SearchSymbols(
             [Description("Wildcard pattern to search for (e.g., 'User*', '*Service', 'Get*User')")] string pattern,
