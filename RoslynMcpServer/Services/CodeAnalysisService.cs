@@ -37,7 +37,9 @@ namespace RoslynMcpServer.Services
         /// <summary>
         /// Opens (or reuses a cached) Roslyn Solution for the given .sln file.
         /// </summary>
-        public async Task<Solution> GetSolutionAsync(string solutionPath)
+        /// <param name="solutionPath">The path to the solution file.</param>
+        /// <param name="unloadCache">If true, bypasses the cache and loads a fresh solution from disk.</param>
+        public async Task<Solution> GetSolutionAsync(string solutionPath, bool unloadCache = false)
         {
             if (string.IsNullOrWhiteSpace(solutionPath))
                 throw new ArgumentException("A solution path is required.", nameof(solutionPath));
@@ -46,6 +48,13 @@ namespace RoslynMcpServer.Services
 
             if (!File.Exists(fullPath))
                 throw new FileNotFoundException($"Solution file not found: {fullPath}", fullPath);
+
+            // If unloadCache is true, we ensure the cache is cleared for this path before proceeding.
+            if (unloadCache)
+            {
+                _logger.LogInformation("Unloading cache for {SolutionPath} as requested.", fullPath);
+                _solutionCache.TryRemove(fullPath, out _);
+            }
 
             // Fast path: return the cached solution if it is still fresh.
             if (_solutionCache.TryGetValue(fullPath, out var cached) && IsFresh(cached, fullPath))
@@ -222,7 +231,7 @@ namespace RoslynMcpServer.Services
         public async Task<List<CompileDiagnostic>> CompileCheckAsync(
             string solutionPath, string? projectName = null)
         {
-            var solution = await GetSolutionAsync(solutionPath);
+            var solution = await GetSolutionAsync(solutionPath, true);
 
             var projects = solution.Projects.Where(p => p.SupportsCompilation).ToList();
             if (!string.IsNullOrWhiteSpace(projectName))
