@@ -154,4 +154,41 @@ namespace RoslynMcpServer.Models
         public int LineNumber { get; set; }
         public string LineText { get; set; } = string.Empty;
     }
+
+    /// <summary>A rough decompilation of a .NET assembly via System.Reflection (signatures only, no method bodies).</summary>
+    public class DecompiledAssembly
+    {
+        public string Name { get; set; } = string.Empty;
+        public string Version { get; set; } = string.Empty;
+        public string FilePath { get; set; } = string.Empty;
+        public int TypeCount { get; set; }
+        /// <summary>True when the type list was cut off to keep the output manageable.</summary>
+        public bool Truncated { get; set; }
+        public List<DecompiledType> Types { get; set; } = new();
+    }
+
+    /// <summary>A type found inside a decompiled assembly.</summary>
+    public class DecompiledType
+    {
+        public string FullName { get; set; } = string.Empty;
+        public string Namespace { get; set; } = string.Empty;
+        public string Kind { get; set; } = string.Empty; // class, struct, interface, enum, delegate
+        public string Accessibility { get; set; } = string.Empty;
+        public string BaseType { get; set; } = string.Empty;
+        public List<string> Interfaces { get; set; } = new();
+        public List<string> Attributes { get; set; } = new();
+        /// <summary>Enum literal values, e.g. "None = 0". Empty for non-enum types.</summary>
+        public List<string> EnumValues { get; set; } = new();
+        public List<DecompiledMember> Members { get; set; } = new();
+    }
+
+    /// <summary>A member (method, property, field, event or constructor) of a decompiled type.</summary>
+    public class DecompiledMember
+    {
+        public string Kind { get; set; } = string.Empty; // method, property, field, event, constructor
+        public string Name { get; set; } = string.Empty;
+        /// <summary>A C#-like signature, e.g. "int Add(int a, int b)" or "string Name { get; set; }".</summary>
+        public string Signature { get; set; } = string.Empty;
+        public string Accessibility { get; set; } = string.Empty;
+    }
 }

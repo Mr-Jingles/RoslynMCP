@@ -17,7 +17,7 @@ namespace RoslynMcpServer.Tools
         [McpServerTool, Description("Search for symbols in C# code using wildcard patterns (* and ?)")]
         public static async Task<string> SearchSymbols(
             [Description("Wildcard pattern to search for (e.g., 'User*', '*Service', 'Get*User')")] string pattern,
-            [Description("Path to solution file (.sln)")] string solutionPath,
+            [Description("Absolute path to solution file (.sln)")] string solutionPath,
             [Description("Symbol types to include: class,interface,method,property,field (comma-separated)")] string symbolTypes = "class,interface,method,property",
             [Description("Whether to ignore case in search")] bool ignoreCase = true,
             IServiceProvider? serviceProvider = null)
@@ -73,7 +73,7 @@ namespace RoslynMcpServer.Tools
         [McpServerTool, Description("Find all references to a specific symbol")]
         public static async Task<string> FindReferences(
             [Description("Exact symbol name to find references for")] string symbolName,
-            [Description("Path to solution file (.sln)")] string solutionPath,
+            [Description("Absolute path to solution file (.sln)")] string solutionPath,
             [Description("Include symbol definition in results")] bool includeDefinition = true,
             IServiceProvider? serviceProvider = null)
         {
@@ -105,7 +105,7 @@ namespace RoslynMcpServer.Tools
         [McpServerTool, Description("Get detailed information about a specific symbol")]
         public static async Task<string> GetSymbolInfo(
             [Description("Exact symbol name or full qualified name")] string symbolName,
-            [Description("Path to solution file (.sln)")] string solutionPath,
+            [Description("Absolute path to solution file (.sln)")] string solutionPath,
             IServiceProvider? serviceProvider = null)
         {
             try
@@ -135,7 +135,7 @@ namespace RoslynMcpServer.Tools
 
         [McpServerTool, Description("Analyze project dependencies and symbol usage patterns")]
         public static async Task<string> AnalyzeDependencies(
-            [Description("Path to solution file (.sln)")] string solutionPath,
+            [Description("Absolute path to solution file (.sln)")] string solutionPath,
             [Description("Maximum depth for dependency analysis")] int maxDepth = 3,
             IServiceProvider? serviceProvider = null)
         {

@@ -63,6 +63,7 @@ namespace RoslynMcpServer
             // Register services
             builder.Services.AddSingleton<CodeAnalysisService>();
             builder.Services.AddSingleton<SymbolSearchService>();
+            builder.Services.AddSingleton<AssemblyDecompilerService>();
             builder.Services.AddSingleton<SecurityValidator>();
             builder.Services.AddSingleton<DiagnosticLogger>();
             builder.Services.AddSingleton<IncrementalAnalyzer>();
