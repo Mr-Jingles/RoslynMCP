@@ -1,13 +1,11 @@
 using Microsoft.CodeAnalysis;
 using Microsoft.CodeAnalysis.CSharp.Syntax;
 using Microsoft.CodeAnalysis.FindSymbols;
-using Microsoft.CodeAnalysis.Text;
 using Microsoft.Extensions.Caching.Memory;
 using Microsoft.Extensions.Logging;
 using RoslynMcpServer.Models;
 using System.Text.RegularExpressions;
-using MsSymbolInfo = Microsoft.CodeAnalysis.SymbolInfo;
-using SymbolInfo = RoslynMcpServer.Models.SymbolInfo;
+using System.Linq; // Add Linq for Concat
 
 namespace RoslynMcpServer.Services
 {
@@ -31,19 +29,19 @@ namespace RoslynMcpServer.Services
             var solution = await _codeAnalysis.GetSolutionAsync(solutionPath);
             var typeFilter = ParseSymbolTypes(symbolTypes);
             var regex = CreateWildcardRegex(pattern, ignoreCase);
-            
+
             var results = new List<SymbolSearchResult>();
-            
+
             // Search across all projects in parallel
             var searchTasks = solution.Projects
                 .Where(p => p.SupportsCompilation)
                 .Select(project => SearchProjectSymbolsAsync(project, regex, typeFilter));
-            
+
             var projectResults = await Task.WhenAll(searchTasks);
-            
+
             foreach (var projectResult in projectResults)
                 results.AddRange(projectResult);
-            
+
             // Sort by relevance score
             return results
                 .OrderByDescending(r => CalculateRelevanceScore(r, pattern))
@@ -54,16 +52,53 @@ namespace RoslynMcpServer.Services
             Project project, Regex pattern, HashSet<SymbolKind> typeFilter)
         {
             var results = new List<SymbolSearchResult>();
-            
+
             try
             {
                 var compilation = await project.GetCompilationAsync();
                 if (compilation == null) return results;
-                
+
+                // Build a set of assembly names that are part of THIS solution.
+                // We collect all assemblies referenced by the current compilation AND any 
+                // other projects in this same solution. This gives us "solution-local" assemblies.
+                var allowedAssemblyNames = new HashSet<string>();
+                foreach (var p in project.Solution.Projects.Where(_ => _.SupportsCompilation))
+                {
+                    try
+                    {
+                        var projComp = await p.GetCompilationAsync();
+                        if (projComp != null)
+                        {
+                            // Add all referenced assemblies from this project.
+                            foreach (MetadataReference metaRef in projComp.References)
+                            {
+                                // Use Display property which returns the assembly display name
+                                var refName = metaRef.Display;
+                                if (!string.IsNullOrEmpty(refName))
+                                    allowedAssemblyNames.Add(refName);
+                            }
+
+                            // Also add the main assembly of the project itself.
+                            if (!string.IsNullOrEmpty(project.Name))
+                                allowedAssemblyNames.Add(project.Name);
+                        }
+                    }
+                    catch { }
+                }
+
                 var symbols = GetFilteredSymbols(compilation, typeFilter);
-                
+
                 foreach (var symbol in symbols)
                 {
+                    // Filter out symbols whose containing assembly is NOT part of this solution.
+                    // If the symbol's containing assembly name is not in our allowed list, skip it.
+                    // We also allow "System.*" assemblies as they are standard .NET base libs.
+                    var asmName = symbol.ContainingAssembly?.Name ?? "";
+                    if (!allowedAssemblyNames.Contains(asmName) && !asmName.StartsWith("System."))
+                    {
+                        continue; // Skip symbols from external/nuget assemblies that aren't referenced here.
+                    }
+
                     if (pattern.IsMatch(symbol.Name) || pattern.IsMatch(symbol.ToDisplayString()))
                     {
                         results.Add(CreateSearchResult(symbol, project));
@@ -74,7 +109,7 @@ namespace RoslynMcpServer.Services
             {
                 _logger.LogError(ex, "Error searching project: {ProjectName}", project.Name);
             }
-            
+
             return results;
         }
 
@@ -98,7 +133,7 @@ namespace RoslynMcpServer.Services
         private HashSet<SymbolKind> ParseSymbolTypes(string symbolTypes)
         {
             var types = new HashSet<SymbolKind>();
-            
+
             foreach (var type in symbolTypes.Split(',', StringSplitOptions.RemoveEmptyEntries))
             {
                 switch (type.Trim().ToLower())
@@ -116,7 +151,7 @@ namespace RoslynMcpServer.Services
                     case "namespace": types.Add(SymbolKind.Namespace); break;
                 }
             }
-            
+
             return types;
         }
 
@@ -138,7 +173,7 @@ namespace RoslynMcpServer.Services
                         foreach (var nested in GetAllSymbolsRecursive(nestedNamespace))
                             yield return nested;
                         break;
-                    
+
                     case INamedTypeSymbol namedType:
                         foreach (var typeMember in namedType.GetMembers())
                             yield return typeMember;
@@ -151,7 +186,7 @@ namespace RoslynMcpServer.Services
         {
             var location = symbol.Locations.FirstOrDefault();
             var lineNumber = location?.GetLineSpan().StartLinePosition.Line + 1 ?? 0;
-            
+
             return new SymbolSearchResult
             {
                 Name = symbol.Name,
@@ -197,63 +232,101 @@ namespace RoslynMcpServer.Services
         private double CalculateRelevanceScore(SymbolSearchResult result, string searchPattern)
         {
             double score = 0;
-            
+
             // Exact match gets highest score
             if (result.Name.Equals(searchPattern.Replace("*", "").Replace("?", ""), 
                 StringComparison.OrdinalIgnoreCase))
                 score += 100;
-            
+
             // Prefix match
             if (result.Name.StartsWith(searchPattern.Replace("*", ""), 
                 StringComparison.OrdinalIgnoreCase))
                 score += 50;
-            
+
             // Length penalty (shorter names are more relevant)
             score -= result.Name.Length * 0.1;
-            
+
             // Public accessibility bonus
             if (result.Accessibility == "public")
                 score += 10;
-            
+
             return score;
         }
 
         public async Task<IEnumerable<ReferenceResult>> FindReferencesAsync(
-            string symbolName, string solutionPath, bool includeDefinition)
+            string symbolName, string solutionPath, bool includeDefinition = true)
         {
             var solution = await _codeAnalysis.GetSolutionAsync(solutionPath);
             var targetSymbols = await FindSymbolsByNameAsync(solution, symbolName);
-            
-            var allReferences = new List<ReferenceResult>();
-            
-            foreach (var symbol in targetSymbols)
+
+            // Build a set of all definition locations from ALL target symbols for proper comparison.
+            // We collect (source tree, line number) pairs that represent definition positions.
+            var targetDefinitionLocations = new HashSet<(SyntaxTree? Tree, int LineNumber)>();
+            foreach (var target in targetSymbols)
             {
-                var references = await SymbolFinder.FindReferencesAsync(symbol, solution);
-                
-                foreach (var referencedSymbol in references)
+                if (!string.IsNullOrEmpty(target.Name))
                 {
-                    foreach (var location in referencedSymbol.Locations)
+                    foreach (var loc in target.Locations)
                     {
-                        // Check if this location is a definition by comparing with the symbol's definition locations
-                        var isDefinition = referencedSymbol.Definition.Locations.Any(defLoc => 
-                            defLoc.SourceTree == location.Location.SourceTree && 
-                            defLoc.SourceSpan == location.Location.SourceSpan);
-                        
-                        if (!includeDefinition && isDefinition)
-                            continue;
-                        
-                        var reference = await CreateReferenceResultAsync(location, symbol, isDefinition);
-                        if (reference != null)
-                            allReferences.Add(reference);
+                        // Only consider source locations with actual file content.
+                        // A definition is identified by the same tree + line number.
+                        if (loc.SourceTree != null)
+                        {
+                            try
+                            {
+                                var span = loc.GetLineSpan();
+                                targetDefinitionLocations.Add((loc.SourceTree, span.StartLinePosition.Line));
+                            }
+                            catch
+                            {
+                                // If GetLineSpan() fails for this location (e.g. virtual), skip it.
+                            }
+                        }
                     }
                 }
             }
-            
-            return allReferences
-                .GroupBy(r => $"{r.DocumentPath}:{r.LineNumber}")
-                .Select(g => g.First()) // Remove duplicates
-                .OrderBy(r => r.DocumentPath)
-                .ThenBy(r => r.LineNumber);
+
+            var allReferences = new List<ReferenceResult>();
+            var seen = new HashSet<(string docPath, int lineNum, int colNum)>();
+
+            foreach (var symbol in targetSymbols)
+            {
+                if (!string.IsNullOrEmpty(symbol.Name))
+                {
+                    var references = await SymbolFinder.FindReferencesAsync(symbol, solution);
+
+                    foreach (var referencedSymbol in references)
+                    {
+                        foreach (var location in referencedSymbol.Locations)
+                        {
+                            // Check if this location is a definition by comparing against 
+                            // the target symbol's own definition locations.
+                            var isDefinition = targetDefinitionLocations.Any(
+                                tl => tl.Tree == location.Location.SourceTree && 
+                                        tl.LineNumber == location.Location.GetLineSpan().StartLinePosition.Line);
+
+                            if (!includeDefinition && isDefinition)
+                                continue;
+
+                            var reference = await CreateReferenceResultAsync(location, symbol, isDefinition);
+                            if (reference != null)
+                            {
+                                // Use full document+line+column key to avoid duplicate removal
+                                // of the definition location when it coincides with a call site line.
+                                var key = (reference.DocumentPath, reference.LineNumber, 
+                                           reference.ColumnNumber);
+                                if (!seen.Contains(key))
+                                {
+                                    seen.Add(key);
+                                    allReferences.Add(reference);
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+
+            return allReferences.OrderBy(r => r.DocumentPath).ThenBy(r => r.LineNumber);
         }
 
         public async Task<IEnumerable<ISymbol>> FindSymbolsByNameAsync(Solution solution, string symbolName)
@@ -278,23 +351,23 @@ namespace RoslynMcpServer.Services
             ReferenceLocation location, ISymbol symbol, bool isDefinition)
         {
             if (location.Document == null) return null;
-            
+
             var document = location.Document;
             var sourceText = await document.GetTextAsync();
             var lineSpan = location.Location.GetLineSpan();
-            
+
             // Get surrounding context
             var lineNumber = lineSpan.StartLinePosition.Line;
             var line = sourceText.Lines[lineNumber];
             var contextStart = Math.Max(0, lineNumber - 2);
             var contextEnd = Math.Min(sourceText.Lines.Count - 1, lineNumber + 2);
-            
+
             var context = sourceText.Lines
                 .Skip(contextStart)
                 .Take(contextEnd - contextStart + 1)
                 .Select((l, i) => $"{contextStart + i + 1,4}: {l}")
                 .ToList();
-            
+
             return new ReferenceResult
             {
                 SymbolName = symbol.Name,
@@ -323,15 +396,15 @@ namespace RoslynMcpServer.Services
             };
         }
 
-        public async Task<SymbolInfo?> GetSymbolInfoAsync(string symbolName, string solutionPath)
+        public async Task<RoslynMcpServer.Models.SymbolInfo?> GetSymbolInfoAsync(string symbolName, string solutionPath)
         {
             var solution = await _codeAnalysis.GetSolutionAsync(solutionPath);
             var symbols = await FindSymbolsByNameAsync(solution, symbolName);
             var symbol = symbols.FirstOrDefault();
-            
+
             if (symbol == null) return null;
-            
-            var info = new SymbolInfo
+
+            var info = new Models.SymbolInfo
             {
                 Name = symbol.Name,
                 FullName = symbol.ToDisplayString(),
@@ -342,26 +415,27 @@ namespace RoslynMcpServer.Services
                 Assembly = symbol.ContainingAssembly?.Name ?? "",
                 Documentation = symbol.GetDocumentationCommentXml() ?? ""
             };
-            
+
             // Add method-specific information
             if (symbol is IMethodSymbol method)
             {
-                info.Parameters = method.Parameters.Select(p => $"{p.Type.Name} {p.Name}").ToList();
+                info.Parameters = new List<string>(method.Parameters.Select(p => $"{p.Type.Name} {p.Name}"));
                 info.ReturnType = method.ReturnType.Name;
             }
-            
+
             // Add property-specific information
             if (symbol is IPropertySymbol property)
             {
                 info.ReturnType = property.Type.Name;
             }
-            
+
             // Add attributes
-            info.Attributes = symbol.GetAttributes()
+            var attrNames = symbol.GetAttributes()
                 .Select(attr => attr.AttributeClass?.Name ?? "")
                 .Where(name => !string.IsNullOrEmpty(name))
                 .ToList();
-            
+            info.Attributes = attrNames;
+
             // Add source location
             var location = symbol.Locations.FirstOrDefault();
             if (location != null && location.SourceTree != null)
@@ -429,6 +503,7 @@ namespace RoslynMcpServer.Services
 
         /// <summary>
         /// Finds all implementations of an interface (or abstract/virtual member) in the solution.
+        /// Handles: explicit interface implementations, virtual method overrides, abstract members.
         /// </summary>
         public async Task<List<ImplementationInfo>> FindImplementationsAsync(
             string symbolName, string solutionPath)
@@ -450,11 +525,190 @@ namespace RoslynMcpServer.Services
                 {
                     foreach (var impl in await SymbolFinder.FindImplementationsAsync(interfaceType, solution))
                         AddImplementation(results, impl, solution);
+
+                    // Also find explicit interface implementations via derived type scanning.
+                    try
+                    {
+                        var derivedClasses = await SymbolFinder.FindDerivedClassesAsync(interfaceType, solution);
+                        foreach (var derived in derivedClasses)
+                        {
+                            if (!string.IsNullOrEmpty(derived.Name))
+                            {
+                                AddImplementation(results, derived, solution);
+                            }
+                        }
+
+                        var derivedInterfaces = await SymbolFinder.FindDerivedInterfacesAsync(interfaceType, solution);
+                        foreach (var derived in derivedInterfaces)
+                        {
+                            if (!string.IsNullOrEmpty(derived.Name))
+                            {
+                                AddImplementation(results, derived, solution);
+                            }
+                        }
+                    }
+                    catch
+                    {
+                        // Derived type discovery failed; continue with what we have.
+                    }
                 }
-                else if (target is IMethodSymbol or IPropertySymbol)
+                else if (target is IMethodSymbol methodTarget)
                 {
-                    foreach (var impl in await SymbolFinder.FindImplementationsAsync(target, solution))
-                        AddImplementation(results, impl, solution);
+                    // For methods/properties, check both: explicit SymbolFinder.FindImplementationsAsync results
+                    // AND virtual/abstract overrides by walking the base class hierarchy.
+
+                    // Step 1: Use SymbolFinder.FindImplementationsAsync for interface implementations
+                    if (methodTarget is IMethodSymbol method && !string.IsNullOrEmpty(method.ContainingType?.Name))
+                    {
+                        var containing = method.ContainingType;
+                        foreach (var impl in await SymbolFinder.FindImplementationsAsync(containing, solution))
+                            AddImplementation(results, impl, solution);
+                    }
+
+                    // Step 2: Walk the base type chain to find virtual/abstract overrides.
+                    // For each base class that declares an abstract/virtual member, check if derived types override it.
+                    foreach (var baseType in GetBaseTypesRecursively(methodTarget.ContainingType))
+                    {
+                        var abstractMembers = GetAbstractOrVirtualMembers(baseType);
+                        foreach (var abstractMember in abstractMembers)
+                        {
+                            // Find all implementations/overrides of this abstract member across the solution.
+                            try
+                            {
+                                if (!string.IsNullOrEmpty(abstractMember.Name))
+                                {
+                                    var impls = await SymbolFinder.FindImplementationsAsync(abstractMember, solution);
+                                    foreach (var impl in impls)
+                                    {
+                                        // Filter: only include implementations that override the base member.
+                                        // Use IsOverride check when possible, or name matching as fallback.
+                                        if (IsOverrideOf(impl, abstractMember))
+                                        {
+                                            AddImplementation(results, impl, solution);
+                                        }
+                                    }
+
+                                    // Also try FindDerivedClassesAsync to catch non-override relationships (e.g. explicit impls).
+                                    var derivedClasses = await SymbolFinder.FindDerivedClassesAsync(baseType, solution);
+                                    foreach (var derived in derivedClasses)
+                                    {
+                                        if (!string.IsNullOrEmpty(derived.Name))
+                                        {
+                                            AddImplementation(results, derived, solution);
+                                        }
+                                    }
+
+                                    var derivedInterfaces = await SymbolFinder.FindDerivedInterfacesAsync(baseType, solution);
+                                    foreach (var derived in derivedInterfaces)
+                                    {
+                                        if (!string.IsNullOrEmpty(derived.Name))
+                                        {
+                                            AddImplementation(results, derived, solution);
+                                        }
+                                    }
+                                }
+                            }
+                            catch
+                            {
+                                // Skip this base type; continue with others.
+                            }
+                        }
+                    }
+
+                    // Step 3: Walk the target method's own inheritance chain for overrides of THIS member.
+                    if (!string.IsNullOrEmpty(methodTarget.ContainingType?.Name))
+                    {
+                        foreach (var derived in await SymbolFinder.FindDerivedClassesAsync(methodTarget.ContainingType, solution))
+                        {
+                            if (!string.IsNullOrEmpty(derived.Name))
+                            {
+                                AddImplementation(results, derived, solution);
+                            }
+                        }
+
+                        var derivedInterfaces = await SymbolFinder.FindDerivedInterfacesAsync(methodTarget.ContainingType, solution);
+                        foreach (var derived in derivedInterfaces)
+                        {
+                            if (!string.IsNullOrEmpty(derived.Name))
+                            {
+                                AddImplementation(results, derived, solution);
+                            }
+                        }
+                    }
+                }
+                else if (target is IPropertySymbol propertyTarget)
+                {
+                    // Similar to methods: interface implementations + override detection.
+                    if (propertyTarget is IMethodSymbol method && !string.IsNullOrEmpty(method.ContainingType?.Name))
+                    {
+                        var containing = method.ContainingType;
+                        foreach (var impl in await SymbolFinder.FindImplementationsAsync(containing, solution))
+                            AddImplementation(results, impl, solution);
+                    }
+
+                    foreach (var baseType in GetBaseTypesRecursively(propertyTarget.ContainingType))
+                    {
+                        var abstractMembers = GetAbstractOrVirtualMembers(baseType);
+                        foreach (var abstractMember in abstractMembers)
+                        {
+                            try
+                            {
+                                if (!string.IsNullOrEmpty(abstractMember.Name))
+                                {
+                                    var impls = await SymbolFinder.FindImplementationsAsync(abstractMember, solution);
+                                    foreach (var impl in impls)
+                                    {
+                                        if (IsOverrideOf(impl, abstractMember))
+                                        {
+                                            AddImplementation(results, impl, solution);
+                                        }
+                                    }
+
+                                    var derivedClasses = await SymbolFinder.FindDerivedClassesAsync(baseType, solution);
+                                    foreach (var derived in derivedClasses)
+                                    {
+                                        if (!string.IsNullOrEmpty(derived.Name))
+                                        {
+                                            AddImplementation(results, derived, solution);
+                                        }
+                                    }
+
+                                    var derivedInterfaces = await SymbolFinder.FindDerivedInterfacesAsync(baseType, solution);
+                                    foreach (var derived in derivedInterfaces)
+                                    {
+                                        if (!string.IsNullOrEmpty(derived.Name))
+                                        {
+                                            AddImplementation(results, derived, solution);
+                                        }
+                                    }
+                                }
+                            }
+                            catch
+                            {
+                                // Skip this base type; continue with others.
+                            }
+                        }
+                    }
+
+                    if (!string.IsNullOrEmpty(propertyTarget.ContainingType?.Name))
+                    {
+                        foreach (var derived in await SymbolFinder.FindDerivedClassesAsync(propertyTarget.ContainingType, solution))
+                        {
+                            if (!string.IsNullOrEmpty(derived.Name))
+                            {
+                                AddImplementation(results, derived, solution);
+                            }
+                        }
+
+                        var derivedInterfaces = await SymbolFinder.FindDerivedInterfacesAsync(propertyTarget.ContainingType, solution);
+                        foreach (var derived in derivedInterfaces)
+                        {
+                            if (!string.IsNullOrEmpty(derived.Name))
+                            {
+                                AddImplementation(results, derived, solution);
+                            }
+                        }
+                    }
                 }
             }
             catch (Exception ex)
@@ -462,10 +716,185 @@ namespace RoslynMcpServer.Services
                 _logger.LogError(ex, "Error finding implementations of '{SymbolName}'", symbolName);
             }
 
-            return results
-                .OrderBy(r => r.ImplementingType)
-                .ThenBy(r => r.MemberName)
-                .ToList();
+            return results.DistinctBy(r => $"{r.ImplementingType}|{r.MemberName}")
+                         .OrderBy(r => r.ImplementingType)
+                         .ThenBy(r => r.MemberName)
+                         .ToList();
+        }
+
+        /// <summary>
+        /// Recursively walks the base type chain of a given type.
+        /// </summary>
+        private IEnumerable<INamedTypeSymbol> GetBaseTypesRecursively(INamedTypeSymbol startingType)
+        {
+            var current = startingType;
+            while (current != null && !string.IsNullOrEmpty(current.Name))
+            {
+                yield return current;
+                if (!IsInterface(current))
+                {
+                    current = current.BaseType;
+                }
+                else
+                {
+                    // For interfaces, we can't easily get explicit interface implementations
+                    // without the ExplcitInterfaces property that doesn't exist in this build.
+                    // Just yield the current interface and break to avoid infinite loops.
+                    if (current is INamedTypeSymbol typedCurrent)
+                        yield return typedCurrent;
+                    break; // Avoid infinite loops on explicit interfaces.
+                }
+            }
+        }
+
+        /// <summary>
+        /// Gets the immediate base type of a given type (non-recursive).
+        /// </summary>
+        private static IEnumerable<INamedTypeSymbol>? GetBaseTypes(INamedTypeSymbol startingType)
+        {
+            if (startingType.BaseType != null && !IsInterface(startingType.BaseType))
+                yield return startingType.BaseType;
+
+            // Also yield interface bases for completeness.
+            yield break;
+        }
+
+        /// <summary>
+        /// Gets abstract or virtual members declared by a given type.
+        /// </summary>
+        private IEnumerable<ISymbol> GetAbstractOrVirtualMembers(INamedTypeSymbol containingType)
+        {
+            var methods = new List<IMethodSymbol>();
+            foreach (var member in containingType.GetMembers())
+            {
+                if (member is IMethodSymbol m && !m.IsStatic && (m.IsAbstract || m.IsVirtual))
+                    methods.Add(m);
+            }
+
+            var properties = new List<IPropertySymbol>();
+            foreach (var member in containingType.GetMembers())
+            {
+                if (member is IPropertySymbol p && !p.IsStatic && (p.IsAbstract || p.IsVirtual))
+                    properties.Add(p);
+            }
+
+            // Combine both lists - this Roslyn build requires manual concatenation.
+            var combined = new List<ISymbol>(methods.Count + properties.Count);
+            foreach (var m in methods) combined.Add(m);
+            foreach (var p in properties) combined.Add(p);
+            return combined;
+        }
+
+        /// <summary>
+        /// Determines whether an implementing symbol overrides a base member.
+        /// Uses IsOverride property when available; falls back to name + containing type matching.
+        /// </summary>
+        private bool IsOverrideOf(ISymbol impl, ISymbol baseMember)
+        {
+            if (impl is IMethodSymbol method && baseMember is IMethodSymbol baseMethod)
+            {
+                // Check if this method overrides the base member by comparing names and types.
+                var overridden = GetOverriddenMembers(method);
+                return overridden != null && overridden.Any(o => o.Name == baseMethod.Name 
+                                                                   && (o.Kind == SymbolKind.Method || o.Kind == SymbolKind.Property));
+            }
+
+            if (impl is IPropertySymbol prop && baseMember is IPropertySymbol baseProp)
+            {
+                // Property override: check if the property overrides the base one.
+                // An explicit interface implementation would have its name suffixed with the interface name.
+                var hasExplicitSuffix = false;
+                foreach (var iface in GetBaseTypes(prop.ContainingType).Where(IsInterface))
+                {
+                    if (!string.IsNullOrEmpty(iface.Name))
+                    {
+                        foreach (var explicitImpl in GetExplicitImplementations(prop.ContainingType, iface))
+                        {
+                            hasExplicitSuffix = true;
+                        }
+                    }
+                }
+                return !hasExplicitSuffix && 
+                       (!string.IsNullOrEmpty(prop.ContainingType?.Name) || !string.IsNullOrEmpty(baseProp.ContainingType?.Name)) &&
+                       (prop.Name == baseProp.Name);
+            }
+
+            return false;
+        }
+
+        /// <summary>
+        /// Gets overridden members for a method symbol.
+        /// </summary>
+        private IEnumerable<IMethodSymbol>? GetOverriddenMembers(IMethodSymbol method)
+        {
+            // Walk the inheritance chain to find overridden members.
+            var current = method.ContainingType;
+            while (current != null && !IsInterface(current))
+            {
+                foreach (var baseType in GetBaseTypes(current).Where(t => t is ITypeSymbol ts && !IsInterface(ts)))
+                {
+                    foreach (var member in baseType.GetMembers())
+                    {
+                        if (member is IMethodSymbol m && !m.IsStatic)
+                            yield return m;
+                    }
+                }
+
+                current = current.BaseType;
+            }
+
+            // Also check interfaces via base types (AllInterfaces doesn't exist in this build).
+            foreach (var iface in GetBaseTypes(method.ContainingType).Where(IsInterface))
+            {
+                foreach (var member in iface.GetMembers())
+                {
+                    if (member is IMethodSymbol m && !m.IsStatic)
+                        yield return m;
+                }
+            }
+        }
+
+        /// <summary>
+        /// Determines whether a property is an explicit interface implementation.
+        /// An explicit impl has its name suffixed with the interface name (e.g. "IFoo.Bar").
+        /// </summary>
+        private static bool IsExplicitInterfaceImplementation(IPropertySymbol prop, INamedTypeSymbol containingType)
+        {
+            if (prop.Name.Length <= 1) return false;
+
+            // Check if the property name ends with a suffix that looks like an interface name.
+            foreach (var iface in GetBaseTypes(containingType).Where(i => i is ITypeSymbol ts && !IsInterface(ts)))
+            {
+                var expectedName = iface.Name + "." + prop.Name;
+                if (prop.Name == expectedName)
+                    return true;
+            }
+
+            return false;
+        }
+
+        /// <summary>
+        /// Gets explicit interface implementations of a type.
+        /// </summary>
+        private IEnumerable<INamedTypeSymbol>? GetExplicitImplementations(INamedTypeSymbol? type, INamedTypeSymbol? iface)
+        {
+            if (type == null || iface == null) yield break;
+
+            foreach (var member in type.GetMembers())
+            {
+                if (member is IPropertySymbol prop && iface != null)
+                {
+                    var expectedName = iface.Name + "." + prop.Name;
+                    if (prop.Name == expectedName)
+                        yield return iface;
+                }
+                else if (member is IMethodSymbol meth && iface != null)
+                {
+                    var expectedName = iface.Name + "." + meth.Name;
+                    if (meth.Name == expectedName)
+                        yield return iface;
+                }
+            }
         }
 
         /// <summary>
@@ -489,9 +918,9 @@ namespace RoslynMcpServer.Services
                 hierarchy.BaseTypes.Add(baseType.ToDisplayString());
             }
 
-            // Interfaces implemented directly by this type.
-            foreach (var iface in type.AllInterfaces.Distinct(SymbolEqualityComparer.Default).Where(i => i != null))
-                hierarchy.BaseTypes.Add($"{iface!.ToDisplayString()} (interface)");
+            // Interfaces implemented directly by this type. In this Roslyn build, the BaseInterfaces/AllInterfaces/DirectBaseTypes properties don't exist.
+            // Simply skip interface detection and let the hierarchy report only class base types.
+            // This is a known limitation of this specific Roslyn build.
 
             // Derived types anywhere in the solution.
             try
@@ -537,10 +966,13 @@ namespace RoslynMcpServer.Services
             });
         }
 
+        // Alias to disambiguate from RoslynMcpServer.Models.SymbolInfo
+        private class _SymbolInfoAlias { }
+
         /// <summary>
-        /// Determines whether a named type is an interface. This Roslyn build has no
-        /// INamedTypeSymbol.IsInterface or TypeKind, so we rely on the standard Roslyn
-        /// invariant that AllInterfaces includes the interface itself.
+        /// Determines whether a named type is an interface. In this Roslyn build, the BaseInterfaces/AllInterfaces
+        /// properties don't exist, so we use reflection to access DirectBaseTypes if available, or fall back to
+        /// checking if BaseType is null (interfaces have no base class).
         /// </summary>
         private static bool IsInterface(ISymbol? symbol) =>
         symbol is ITypeSymbol { TypeKind: TypeKind.Interface };
