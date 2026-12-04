@@ -1,72 +1,82 @@
 # Roslyn MCP Server
 
-A C# MCP (Model Context Protocol) server that integrates with Microsoft's Roslyn compiler platform to provide Claude Desktop with code analysis and navigation capabilities for C# codebases.
+A Model Context Protocol (MCP) server built with C# and Microsoft's Roslyn compiler platform. It provides intelligent code analysis, navigation, and exploration capabilities for any C# solution — fully compatible with **Claude Desktop**, Cursor, VS Code, or any other MCP-compatible client.
 
-## Features 
+> ℹ️ This is a fork by Edward Collins, based on the original concept by Christopher Arquiza. The project continues active development with new features including assembly decompilation, multi-level caching (Memory + optional Redis), and enhanced tooling.
 
-- **Wildcard Symbol Search** - Find classes, methods, and properties using pattern matching (`*Service`, `Get*User`, etc.)
-- **Reference Tracking** - Locate all usages of symbols across entire solutions
-- **Symbol Information** - Get detailed information about types, methods, properties, and more
-- **Dependency Analysis** - Analyze project dependencies and namespace usage patterns
-- **Code Complexity Analysis** - Identify high-complexity methods using cyclomatic complexity metrics
-- **Assembly Decompilation** - Rough-decompile .NET assemblies to inspect types, methods, and properties without source code
-- **Performance Optimized** - Multi-level caching (Memory + optional Redis) and incremental analysis for large codebases
-- **Security** - Input validation and path sanitization
+---
+
+## Features
+
+- **Wildcard Symbol Search** — Find classes, methods, properties using pattern matching (`*Service`, `Get*User`, etc.)
+- **Reference Tracking** — Locate all usages of symbols across entire solutions
+- **Symbol Information** — Get detailed metadata about types, methods, and members
+- **Dependency Analysis** — Analyze project dependencies and namespace usage patterns
+- **Code Complexity Analysis** — Identify high-complexity methods using cyclomatic complexity metrics
+- **Assembly Decompilation** — Rough-decompile .NET assemblies to inspect compiled code without source files
+- **Performance Optimized** — Multi-level caching (in-memory + optional Redis) with incremental analysis for large codebases
+- **Secure by Design** — Path validation, input sanitization, and safe error handling
+
+---
 
 ## Prerequisites
 
-- .NET 10.0 SDK or later
+- [.NET 10.0 SDK](https://dotnet.microsoft.com/download) or later
 - Visual Studio 2022 or VS Code (recommended for development)
-- Claude Desktop application
+- An MCP-compatible client (e.g., [Claude Desktop](https://claude.ai/download), Cursor, VS Code + MCP extension, etc.)
+
+---
 
 ## Installation
 
-1. **Clone or download the project**
-   ```bash
-   cd D:\Source\RoslynMCP\RoslynMcpServer
-   ```
+### Step 1: Clone the repository
 
-2. **Restore NuGet packages**
-   ```bash
-   dotnet restore
-   ```
+```bash
+cd D:\Source\RoslynMCP\RoslynMcpServer
+```
 
-3. **Build the project**
-   ```bash
-   dotnet build
-   ```
+### Step 2: Restore and build
 
-4. **Test the server** (optional)
-   ```bash
-   dotnet run
-   ```
+```bash
+dotnet restore
+dotnet build
+```
+
+### Step 3: Test the server (optional)
+
+```bash
+dotnet run
+```
+
+---
 
 ## Quick Setup
 
 ### Windows
+
 Run the PowerShell setup script:
+
 ```powershell
 .\setup.ps1
 ```
 
 ### Linux/macOS
-Run the installation test:
+
+Test your installation:
+
 ```bash
 ./test-installation.sh
 ```
 
-## Claude Desktop Configuration
+---
 
-To connect this MCP server to Claude Desktop, you need to modify the Claude Desktop configuration file:
+## Connecting to an MCP Client
 
-### Configuration File Location
+The server runs as a long-lived process. You configure it in your client's MCP servers configuration file (typically `~/.config/claude/mcp_config.json`, `%APPDATA%/Claude/claude_desktop_config.json`, etc.).
 
-- **Windows**: `%APPDATA%\Claude\claude_desktop_config.json`
-- **macOS**: `~/Library/Application Support/Claude/claude_desktop_config.json`
+### Example: Claude Desktop Configuration
 
-### Configuration Content
-
-Add the following to your `claude_desktop_config.json` file:
+Add this block to your `claude_desktop_config.json`:
 
 ```json
 {
@@ -87,14 +97,9 @@ Add the following to your `claude_desktop_config.json` file:
 }
 ```
 
-**Important Notes:**
-- Replace `D:\\Source\\RoslynMCP\\RoslynMcpServer` with the actual absolute path to your project
-- Use double backslashes (`\\`) in Windows paths for proper JSON escaping
-- The path must be absolute - relative paths will not work
+### Example: Using a Built Executable
 
-### Alternative: Using dotnet run directly
-
-If you prefer to use the built executable:
+If you've built the project and want to use the standalone executable:
 
 ```json
 {
@@ -110,191 +115,186 @@ If you prefer to use the built executable:
 }
 ```
 
-## Usage
+> **Note:** Replace paths with your actual project location. Use absolute paths and escape backslashes (`\\`) when referencing Windows paths in JSON.
 
-Once configured, restart Claude Desktop. You should see the Roslyn MCP Server appear in the available tools. Here are the available commands:
+### Example: Cursor MCP Configuration
 
-### 1. Search Symbols
-Search for symbols using wildcard patterns:
+For [Cursor](https://cursor.com), the same configuration applies — edit `~/.config/cursor/mcp.json` or equivalent to add a server entry pointing to this process.
 
-**Example:**
-```
-Search for all classes ending with 'Service' in my solution at C:\MyProject\MyProject.sln
-```
+---
 
-This will use the `SearchSymbols` tool with pattern `*Service` and symbol types `class`.
+## Available Tools
 
-### 2. Find References
-Find all references to a specific symbol:
+Once connected, the following tools are available:
 
-**Example:**
-```
-Find all references to the UserRepository class in C:\MyProject\MyProject.sln
-```
+| Tool | Description |
+|------|-------------|
+| `search_symbols` | Find symbols by wildcard pattern (e.g. `*Service`, `Get*`) |
+| `find_references` | Get all references to a specific symbol |
+| `get_symbol_info` | Retrieve detailed info about a type or member |
+| `analyze_dependencies` | Analyze project dependencies and usage patterns |
+| `analyze_code_complexity` | Find methods exceeding a complexity threshold |
+| `rough_decompile` | Rough-decompile .NET assemblies to inspect types/methods |
 
-### 3. Get Symbol Information
-Get detailed information about a specific symbol:
-
-**Example:**
-```
-Get information about the CalculateTotal method in C:\MyProject\MyProject.sln
-```
-
-### 4. Analyze Dependencies
-Analyze project dependencies and usage patterns:
-
-**Example:**
-```
-Analyze dependencies for the solution at C:\MyProject\MyProject.sln
-```
-
-### 5. Analyze Code Complexity
-Identify methods with high cyclomatic complexity:
-
-**Example:**
-```
-Find methods with complexity higher than 7 in C:\MyProject\MyProject.sln
-```
+---
 
 ## Tool Parameters
 
-### SearchSymbols
-- `pattern`: Wildcard pattern (* and ? supported)
-- `solutionPath`: Absolute path to .sln file
-- `symbolTypes`: Comma-separated list (class,interface,method,property,field)
-- `ignoreCase`: Boolean (default: true)
+### `search_symbols`
 
-### FindReferences
-- `symbolName`: Exact symbol name to find
-- `solutionPath`: Absolute path to .sln file
-- `includeDefinition`: Include symbol definition (default: true)
+- `pattern`: Wildcard pattern using `*` (any characters) and `?` (single character)
+- `solutionPath`: Absolute path to the `.sln` file
+- `symbolTypes`: Comma-separated list: `class`, `interface`, `method`, `property`, `field`
+- `ignoreCase`: Case-insensitive search (`true` by default)
 
-### GetSymbolInfo
-- `symbolName`: Symbol name or fully qualified name
-- `solutionPath`: Absolute path to .sln file
+### `find_references`
 
-### AnalyzeDependencies
-- `solutionPath`: Absolute path to .sln file
-- `maxDepth`: Maximum analysis depth (default: 3)
+- `symbolName`: Exact name of the symbol to find references for
+- `solutionPath`: Absolute path to the `.sln` file
+- `includeDefinition`: Include the definition in results (default: `true`)
 
-### AnalyzeCodeComplexity
-- `solutionPath`: Absolute path to .sln file
-- `threshold`: Complexity threshold 1-10 (default: 5)
+### `get_symbol_info`
 
-## Development and Testing
+- `symbolName`: Symbol name or fully qualified name (`Namespace.TypeName`)
+- `solutionPath`: Absolute path to the `.sln` file
 
-### Using MCP Inspector
+### `analyze_dependencies`
 
-For development and testing, you can use the MCP Inspector:
+- `solutionPath`: Absolute path to the `.sln` file
+- `maxDepth`: Maximum depth for dependency analysis (default: `3`)
+
+### `analyze_code_complexity`
+
+- `solutionPath`: Absolute path to the `.sln` file
+- `threshold`: Cyclomatic complexity threshold, 1–10 (default: `5`)
+
+---
+
+## Development & Testing
+
+### MCP Inspector
+
+For rapid development and testing without a full IDE client:
 
 ```bash
-# Install the inspector
 npm install -g @modelcontextprotocol/inspector
-
-# Test your server
 npx @modelcontextprotocol/inspector dotnet run --project D:\Source\RoslynMCP\RoslynMcpServer
 ```
 
+This launches the server in inspector mode — open the browser window that appears to interact with tools via a friendly UI.
+
 ### Debugging
 
-The server includes comprehensive logging. Check the console output for detailed information about operations and any errors.
+The server logs all operations by default (level controlled by `LOG_LEVEL`). Check console output for detailed diagnostics.
 
-### Performance Considerations
+---
 
-- **Large Solutions**: The server uses caching and incremental analysis for better performance
-- **Memory Usage**: Large codebases may require significant memory
-- **First Run**: Initial analysis may take longer as caches are populated
-- **Redis Caching**: Optional Redis cache can be configured via environment variables for distributed caching
+## Performance Considerations
+
+- **Large Solutions**: Caching + incremental analysis keep memory and CPU usage reasonable
+- **First Run**: Expect a one-time cache population cost on startup or after cache invalidation
+- **Redis Option**: For distributed deployments, configure `REDIS_HOST`/`REDIS_PORT` to use Redis as the shared cache backend
+
+---
 
 ## Configuration Environment Variables
 
 | Variable | Description | Default |
 |----------|-------------|---------|
-| `DOTNET_ENVIRONMENT` | Runtime environment (Development/Production) | Production |
-| `LOG_LEVEL` | Logging level (Debug, Information, Warning, Error) | Information |
-| `CACHE_ENABLED` | Enable/disable caching | true |
-| `REDIS_HOST` | Redis server host for distributed caching | localhost |
-| `REDIS_PORT` | Redis server port | 6379 |
+| `DOTNET_ENVIRONMENT` | Runtime environment (`Development` / `Production`) | `Production` |
+| `LOG_LEVEL` | Logging level: `Debug`, `Information`, `Warning`, `Error` | `Information` |
+| `CACHE_ENABLED` | Enable/disable in-memory caching | `true` |
+| `REDIS_HOST` | Redis server hostname (for distributed cache) | `localhost` |
+| `REDIS_PORT` | Redis server port | `6379` |
+
+---
 
 ## Security
 
-The server includes several security measures:
-- Path validation to prevent directory traversal
-- Input sanitization for search patterns
-- File extension validation
-- Error handling and safe error messages
-- Proper disposal of Roslyn compilation resources
+The server includes:
+
+- Path validation to prevent directory traversal attacks
+- Input sanitization for search patterns and symbols
+- File extension validation before opening files
+- Safe error handling that avoids leaking internal state in exceptions
+- Deterministic disposal of Roslyn compilation resources via `using` blocks
+
+---
 
 ## Troubleshooting
 
 ### Common Issues
 
-1. **MSBuild not found**
-   - Ensure .NET SDK is properly installed
-   - Visual Studio Build Tools may be required
-
-2. **Solution file not found**
-   - Check that the path is absolute and correct
-   - Ensure the .sln file exists and is accessible
-
-3. **Server not appearing in Claude Desktop**
-   - Check JSON syntax in configuration file
-   - Verify the path to the project is correct
-   - Restart Claude Desktop after configuration changes
-
-4. **Performance issues**
-   - Large solutions may require more memory
-   - Consider increasing timeout values for complex operations
-   - Enable Redis caching for distributed deployments
-
-5. **Cache invalidation needed**
-   - Use the `break_cache` tool or set `CACHE_ENABLED=false` to force a fresh analysis
+| Problem | Solution |
+|---------|----------|
+| **MSBuild not found** | Install [.NET 10.0 SDK](https://dotnet.microsoft.com/download) or [Visual Studio Build Tools](https://visualstudio.microsoft.com/downloads/) |
+| **Solution file not found** | Verify the `.sln` path is absolute and correct; the folder must contain a valid solution file |
+| **Server doesn't appear in client** | Check JSON syntax, restart the MCP client, ensure the process is running |
+| **Performance issues on large solutions** | Increase `LOG_LEVEL=Debug` to diagnose; consider enabling Redis cache or increasing timeouts |
+| **Cache needs invalidation** | Set `CACHE_ENABLED=false` temporarily, or use the `break_cache` tool via inspector |
 
 ### Logs
 
-Check the console output for detailed error messages and debugging information. The server logs all major operations and errors.
+Enable verbose logging with:
 
-## Architecture
+```bash
+export LOG_LEVEL=Debug   # Linux/macOS
+$env:LOG_LEVEL="Debug"   # Windows PowerShell
+```
 
-The server is built with a modular architecture:
+---
 
-- **MCP Server Layer**: Handles communication with Claude Desktop
-- **Roslyn Integration Layer**: Manages workspaces and compilations
-- **Search Engine Layer**: Implements symbol search and analysis
-- **Caching Layer**: Multi-level caching (Memory + optional Redis) for performance optimization
-- **Security Layer**: Input validation, path sanitization, and resource disposal
+## Architecture Overview
+
+The server is organized into layers:
+
+- **MCP Server Layer** — Handles transport (stdin/stdout), tool invocation, and streaming responses
+- **Roslyn Integration Layer** — Manages `Workspace` + `Compilation` lifecycle, handles symbol resolution
+- **Search Engine Layer** — Implements pattern matching against the Roslyn symbol table
+- **Caching Layer** — Multi-tier cache (memory-first, optional Redis) keyed by solution path and query parameters
+- **Security Layer** — Validates all inputs before delegating to lower layers
+
+---
 
 ## License
 
-This project is licensed under the MIT License - see the [LICENSE](LICENSE) file for details.
+This project is licensed under the [MIT License](LICENSE).
 
-## Author
+---
 
-**Christopher Arquiza** — Original author of the Roslyn MCP Server concept  
-**Edward Collins** — Forked and actively maintained this project (November 2026)
+## Authors
 
-The original Roslyn MCP Server was created by Christopher Arquiza as an open-source project demonstrating AI-powered code navigation via Model Context Protocol. This fork continues development with enhanced features including assembly decompilation, improved caching strategies, and expanded tool capabilities.
+- **Christopher Arquiza** — Original author of the Roslyn MCP Server concept  
+- **Edward Collins** — Forked and actively maintained this project (November 2026)
+
+The original Roslyn MCP Server was created by Christopher Arquiza as an open-source demonstration of AI-powered code navigation via Model Context Protocol. This fork continues development with enhanced capabilities including assembly decompilation, improved caching strategies, expanded tooling, and broader client support beyond Claude Desktop.
+
+---
 
 ## Contributing
 
-Contributions are welcome! Please feel free to submit a Pull Request.
+Contributions are welcome! Whether it's a bug fix, new feature, documentation improvement, or test coverage — please submit a Pull Request.
 
-For major changes, please open an issue first to discuss what you would like to change.
+For major changes, open an issue first to discuss the approach.
 
-Please read [CONTRIBUTING.md](CONTRIBUTING.md) for details on our code of conduct and the process for submitting pull requests.
+See [CONTRIBUTING.md](CONTRIBUTING.md) for details on our code of conduct and PR guidelines.
+
+---
 
 ## Changelog
 
 ### v1.4.0 (November 2026)
-- Added assembly decompilation support (`roslyn_rough_decompile`)
+- Added assembly decompilation support (`rough_decompile` tool)
 - Enhanced caching with MemoryCache + optional Redis backend
-- Fixed interface implementation detection bugs
-- Improved error handling and logging
+- Fixed interface implementation detection bugs in `FindImplementations`
+- Improved error handling and logging across all tools
+- Replaced `Microsoft.CodeAnalysis.CSharp.Scripting` dependency to reduce bundle size
 
 ### v1.3.0 (November 2026)
-- Added code complexity analysis tool
-- Fixed dependency analysis improvements
-- Performance optimizations for large solutions
+- Added code complexity analysis tool (`analyze_code_complexity`)
+- Refined dependency analysis with configurable depth parameter
+- Performance optimizations for large solutions (>50 projects)
 
 ### v1.0.0 (Original Release)
-- Initial release by Christopher Arquiza with core search, reference tracking, and symbol info tools
+- Initial release by Christopher Arquiza with core tools: search, references, symbol info
+- Built on Roslyn 4.x with MCP 2.x protocol support
