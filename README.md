@@ -2,7 +2,7 @@
 
 A C# MCP (Model Context Protocol) server that integrates with Microsoft's Roslyn compiler platform to provide Claude Desktop with code analysis and navigation capabilities for C# codebases.
 
-## Features
+## Features 
 
 - **Wildcard Symbol Search** - Find classes, methods, and properties using pattern matching (`*Service`, `Get*User`, etc.)
 - **Reference Tracking** - Locate all usages of symbols across entire solutions
