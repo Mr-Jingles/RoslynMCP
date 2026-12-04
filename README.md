@@ -132,9 +132,16 @@ Once connected, the following tools are available:
 | `search_symbols` | Find symbols by wildcard pattern (e.g. `*Service`, `Get*`) |
 | `find_references` | Get all references to a specific symbol |
 | `get_symbol_info` | Retrieve detailed info about a type or member |
+| `break_cache` | Reload .sln file and clear the internal cache |
+| `get_symbol_source` | Get the actual source code of a symbol with line numbers |
+| `find_implementations` | Find all classes implementing an interface or overriding a method |
+| `get_hierarchy` | Get base/derived types for any class, struct, or interface |
+| `compile_check` | Compile-check the solution and report errors/warnings |
+| `list_projects` | List all projects in a solution with their target frameworks |
+| `search_code` | Search C# source files using regular expressions |
 | `analyze_dependencies` | Analyze project dependencies and usage patterns |
 | `analyze_code_complexity` | Find methods exceeding a complexity threshold |
-| `rough_decompile` | Rough-decompile .NET assemblies to inspect types/methods |
+| `rough_decompile` | Rough-decompile .NET assemblies to inspect compiled code |
 
 ---
 
@@ -158,6 +165,41 @@ Once connected, the following tools are available:
 - `symbolName`: Symbol name or fully qualified name (`Namespace.TypeName`)
 - `solutionPath`: Absolute path to the `.sln` file
 
+### `break_cache`
+
+- `solutionPath`: Absolute path to the `.sln` file — clears the in-memory and persistent cache for this solution. Useful after modifying source files.
+
+### `get_symbol_source`
+
+- `symbolName`: Exact symbol name or fully qualified name
+- `solutionPath`: Absolute path to the `.sln` file
+
+### `find_implementations`
+
+- `symbolName`: Name of an interface, abstract class, or virtual method/property to find implementations for
+- `solutionPath`: Absolute path to the `.sln` file
+
+### `get_hierarchy`
+
+- `symbolName`: Fully qualified type name (e.g. `System.Collections.Generic.List<T>`)
+- `solutionPath`: Absolute path to the `.sln` file
+
+### `compile_check`
+
+- `solutionPath`: Absolute path to the `.sln` file
+- `projectName` *(optional)*: Only check this specific project by name
+
+### `list_projects`
+
+- `solutionPath`: Absolute path to the `.sln` file
+
+### `search_code`
+
+- `pattern`: Regular expression to search for in C# source files (line-based)
+- `solutionPath`: Absolute path to the `.sln` file
+- `ignoreCase`: Case-insensitive matching (default: `true`)
+- `maxResults`: Maximum number of matches to return (default: `50`)
+
 ### `analyze_dependencies`
 
 - `solutionPath`: Absolute path to the `.sln` file
@@ -167,6 +209,11 @@ Once connected, the following tools are available:
 
 - `solutionPath`: Absolute path to the `.sln` file
 - `threshold`: Cyclomatic complexity threshold, 1–10 (default: `5`)
+
+### `rough_decompile`
+
+- `solutionPath`: Absolute path to the `.sln` file (used as search root for assembly name lookups)
+- `fileToDecompile`: Full path or just the assembly name (e.g. `Newtonsoft.Json.dll`). Accepts a full path, or an assembly name that will be searched in the solution's `bin/` folders and NuGet packages folder.
 
 ---
 
@@ -297,4 +344,3 @@ See [CONTRIBUTING.md](CONTRIBUTING.md) for details on our code of conduct and PR
 
 ### v1.0.0 (Original Release)
 - Initial release by Christopher Arquiza with core tools: search, references, symbol info
-- Built on Roslyn 4.x with MCP 2.x protocol support
