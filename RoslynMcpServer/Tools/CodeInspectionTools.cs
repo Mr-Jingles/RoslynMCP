@@ -14,7 +14,7 @@ namespace RoslynMcpServer.Tools
         [McpServerTool, Description("Get the actual source code of a symbol (method body, class, property...) with line numbers")]
         public static async Task<string> GetSymbolSource(
             [Description("Exact symbol name to get the source for")] string symbolName,
-            [Description("Absolute path to solution file (.sln)")] string solutionPath,
+            [Description("Absolute path to solution file (.sln/.slnx)")] string solutionPath,
             IServiceProvider? serviceProvider = null)
         {
             try
@@ -55,7 +55,7 @@ namespace RoslynMcpServer.Tools
         [McpServerTool, Description("Find all classes implementing an interface, or members overriding/implementing a method/property")]
         public static async Task<string> FindImplementations(
             [Description("Name of the interface, abstract or virtual member to find implementations for")] string symbolName,
-            [Description("Absolute path to solution file (.sln)")] string solutionPath,
+            [Description("Absolute path to solution file (.sln/.slnx)")] string solutionPath,
             IServiceProvider? serviceProvider = null)
         {
             try
@@ -97,7 +97,7 @@ namespace RoslynMcpServer.Tools
         [McpServerTool, Description("Get the type hierarchy for a class/struct/interface: base types and all derived/implementing types in the solution")]
         public static async Task<string> GetHierarchy(
             [Description("Name of the type to get the hierarchy for")] string symbolName,
-            [Description("Absolute path to solution file (.sln)")] string solutionPath,
+            [Description("Absolute path to solution file (.sln/.slnx)")] string solutionPath,
             IServiceProvider? serviceProvider = null)
         {
             try
@@ -147,7 +147,7 @@ namespace RoslynMcpServer.Tools
 
         [McpServerTool, Description("Compile-check the solution (or one project) with Roslyn and report all errors and warnings")]
         public static async Task<string> CompileCheck(
-            [Description("Absolute path to solution file (.sln)")] string solutionPath,
+            [Description("Absolute path to solution file (.sln/.slnx)")] string solutionPath,
             [Description("Optional: only check this project by name")] string? projectName = null,
             IServiceProvider? serviceProvider = null)
         {
@@ -199,7 +199,7 @@ namespace RoslynMcpServer.Tools
 
         [McpServerTool, Description("List all projects in a solution with their target frameworks and source files")]
         public static async Task<string> ListProjects(
-            [Description("Absolute path to solution file (.sln)")] string solutionPath,
+            [Description("Absolute path to solution file (.sln/.slnx)")] string solutionPath,
             IServiceProvider? serviceProvider = null)
         {
             try
@@ -249,7 +249,7 @@ namespace RoslynMcpServer.Tools
         [McpServerTool, Description("Search the text of all C# source files with a regular expression (finds string literals, config keys, log messages...)]")]
         public static async Task<string> SearchCode(
             [Description("Regular expression to search for in file contents (line-based)")] string pattern,
-            [Description("Absolute path to solution file (.sln)")] string solutionPath,
+            [Description("Absolute path to solution file (.sln/.slnx)")] string solutionPath,
             [Description("Whether the match is case-insensitive")] bool ignoreCase = true,
             [Description("Maximum number of matches to return")] int maxResults = 50,
             IServiceProvider? serviceProvider = null)
@@ -296,7 +296,7 @@ namespace RoslynMcpServer.Tools
 
         [McpServerTool, Description("Rough-decompile a .NET assembly (dll/exe) using System.Reflection: lists its types, methods, properties, fields and signatures. Signatures only — method bodies are not available. Accepts a full path to the file, or just an assembly name (searched in the solution's bin folders and the NuGet packages folder).")]
         public static async Task<string> RoughDecompile(
-            [Description("Path to solution file (.sln) — used as a search root when decompiling by assembly name")] string solutionPath,
+            [Description("Path to solution file (.sln/.slnx) — used as a search root when decompiling by assembly name")] string solutionPath,
             [Description("The assembly to decompile: a full path to a .dll/.exe, or just its name (e.g. 'Newtonsoft.Json')")] string fileToDecompile,
             IServiceProvider? serviceProvider = null)
         {

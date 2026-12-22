@@ -14,7 +14,7 @@ namespace RoslynMcpServer
         {
             // Create a temporary logger for early initialization
             using var loggerFactory = LoggerFactory.Create(builder =>
-                builder.AddConsole(options => options.LogToStandardErrorThreshold = LogLevel.Information));
+                builder.AddConsole(options => options.LogToStandardErrorThreshold = LogLevel.Error));
             var tempLogger = loggerFactory.CreateLogger<Program>();
 
             // Register MSBuild before any workspace operations
@@ -53,11 +53,11 @@ namespace RoslynMcpServer
 
             var builder = Host.CreateApplicationBuilder(args);
 
-            // Configure logging for MCP integration - ensure all logs go to stderr
+            // Configure logging for MCP integration
             builder.Logging.ClearProviders();
             builder.Logging.AddConsole(options =>
             {
-                options.LogToStandardErrorThreshold = LogLevel.Trace; // All logs to stderr
+                options.LogToStandardErrorThreshold = LogLevel.Error;
             });
 
             // Register services
